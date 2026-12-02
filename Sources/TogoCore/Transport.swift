@@ -16,14 +16,19 @@ public struct TransportResponse: Sendable {
   /// open. Not offline — read as offline it would be retried in silence until
   /// the events aged out.
   public var failure: String?
+  /// A redirect's `Location`, as sent: where a 3xx points. The engine follows
+  /// a 307 or 308 to the same host and names any other in its log.
+  public var location: String?
 
   public init(
-    status: Int?, retryAfterSeconds: Double? = nil, body: Data? = nil, failure: String? = nil
+    status: Int?, retryAfterSeconds: Double? = nil, body: Data? = nil, failure: String? = nil,
+    location: String? = nil
   ) {
     self.status = status
     self.retryAfterSeconds = retryAfterSeconds
     self.body = body
     self.failure = failure
+    self.location = location
   }
 
   /// A failed upload, sorted: offline — normal operation, retried later — or
@@ -68,8 +73,9 @@ public protocol TogoTransport: Sendable {
 ///
 /// **A redirect is answered, never followed.** Followed, a 301 or 302 turns
 /// the POST into a GET, and a 200 from the page it lands on would read as
-/// delivered for a batch nobody received. The engine keeps and retries
-/// whatever a redirect answers.
+/// delivered for a batch nobody received; and URLSession would take the write
+/// key to any host. The engine decides: it follows a 307 or 308 to the same
+/// host itself, and keeps and retries every other redirect.
 public final class URLSessionTransport: TogoTransport, @unchecked Sendable {
   private let session: URLSession
 
@@ -96,7 +102,10 @@ public final class URLSessionTransport: TogoTransport, @unchecked Sendable {
         return
       }
       let retryAfter = (http.value(forHTTPHeaderField: "Retry-After")).flatMap(Double.init)
-      completion(TransportResponse(status: http.statusCode, retryAfterSeconds: retryAfter, body: data))
+      completion(
+        TransportResponse(
+          status: http.statusCode, retryAfterSeconds: retryAfter, body: data,
+          location: http.value(forHTTPHeaderField: "Location")))
     }.resume()
   }
 }

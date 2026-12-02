@@ -21,6 +21,9 @@ final class Harness: @unchecked Sendable {
   final class Network: TogoTransport, @unchecked Sendable {
     /// Answers in order; once used up, every upload is a 202.
     var answers: [TransportResponse] = []
+    /// Answers by where the upload went, ahead of `answers`: for a test that
+    /// tells a redirect's target from the endpoint.
+    var respond: ((URL) -> TransportResponse)?
     var sent: [JSONValue] = []
     var urls: [URL] = []
     var keys: [String] = []
@@ -83,6 +86,10 @@ final class Harness: @unchecked Sendable {
       keys.append(writeKey)
       if holds {
         held.append(completion)
+        return
+      }
+      if let respond {
+        completion(respond(url))
         return
       }
       completion(answers.isEmpty ? TransportResponse(status: 202, body: Data("{}".utf8)) : answers.removeFirst())

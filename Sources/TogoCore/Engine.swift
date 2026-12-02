@@ -388,13 +388,50 @@ public final class TogoEngine: @unchecked Sendable {
     let body = Data(batch.json.serialized().utf8)
     let url = options.endpoint.appendingPathComponent("v1/events")
     inFlight = true
+    upload(body, to: url, entries: entries, hops: 0, completion: completion)
+  }
+
+  /// One upload, and the 307 or 308 redirects it follows to the same host:
+  /// the same body POSTed again, at most `maxRedirects` times. Anything else
+  /// — and a redirect past that — is the answer `handle` reads.
+  private func upload(
+    _ body: Data, to url: URL, entries: [EventQueue.Entry], hops: Int,
+    completion: (@Sendable () -> Void)?
+  ) {
     transport.post(url: url, writeKey: options.writeKey, body: body) { [self] response in
       executor.async { [self] in
+        // Never a new request once the client stopped or consent was withdrawn
+        // while this one was out: the answer is handled, the redirect is not.
+        if hops < TogoEngine.maxRedirects, !disabled, consent.permitted,
+          let next = TogoEngine.sameHostRedirect(from: url, response)
+        {
+          upload(body, to: next, entries: entries, hops: hops + 1, completion: completion)
+          return
+        }
         inFlight = false
         handle(response, entries: entries)
         completion?()
       }
     }
+  }
+
+  /// How many 307 or 308 redirects one upload follows before keeping the batch.
+  static let maxRedirects = 3
+
+  /// Where a 307 or 308 points, when that is the same place — the same host
+  /// and port, `http` to `https` on the default ports included, `https` to
+  /// `http` never — so the write key goes only where the app pointed it. A 301,
+  /// 302 or 303 would turn the POST into a GET, so it is never followed.
+  static func sameHostRedirect(from url: URL, _ response: TransportResponse) -> URL? {
+    guard response.status == 307 || response.status == 308, let location = response.location,
+      let to = URL(string: location, relativeTo: url)?.absoluteURL,
+      let scheme = to.scheme?.lowercased(), scheme == "https" || scheme == "http",
+      let source = url.scheme?.lowercased(), !(source == "https" && scheme != "https"),
+      let host = to.host, host.lowercased() == url.host?.lowercased()
+    else { return nil }
+    func port(_ u: URL, _ scheme: String) -> Int { u.port ?? (scheme == "https" ? 443 : 80) }
+    let upgrade = source == "http" && port(url, source) == 80 && scheme == "https" && port(to, scheme) == 443
+    return port(to, scheme) == port(url, source) || upgrade ? to : nil
   }
 
   /// Read-only, never mints.
@@ -897,17 +934,18 @@ public final class TogoEngine: @unchecked Sendable {
     }
     if status != 202, !(400..<500).contains(status) {
       // Not an answer from the edge, which only ever says 202, 4xx or 5xx: a
-      // redirect (a custom endpoint behind http→https, a proxy that moved), a
-      // captive portal's 200 with its own page, or something stranger. Never
-      // read as delivered — that would drop the batch with no error anywhere,
-      // and a portal would swallow the whole backlog behind it. Kept and
-      // retried, and said once, since a retry only helps if the cause was
-      // transient.
+      // redirect not followed above (a 301, 302 or 303, another host, a fourth
+      // hop), a captive portal's 200 with its own page, or something stranger.
+      // Never read as delivered — that would drop the batch with no error
+      // anywhere, and a portal would swallow the whole backlog behind it. Kept
+      // and retried, and said once, naming where a redirect points, since a
+      // retry only helps if the cause was transient.
       if !warnedUnexpectedStatus {
         warnedUnexpectedStatus = true
+        let to = (300..<400).contains(status) ? " (a redirect to \(response.location ?? "no address"))" : ""
         log(
-          "the ingest endpoint answered \(status), not 202; \(entries.count) event(s) are kept and "
-            + "retried. Point endpoint at the URL that answers, not one that redirects.")
+          "the ingest endpoint answered \(status)\(to), not 202; \(entries.count) event(s) are kept "
+            + "and retried. Point endpoint at the URL that answers, not one that redirects.")
       }
       retry(backoffSeconds())
       return

@@ -28,6 +28,7 @@ final class TransportTests: XCTestCase {
       defer { server.stop() }
       let response = post(URLSessionTransport(), to: server.url.appendingPathComponent("v1/events"))
       XCTAssertEqual(response.status, status, "\(status) is reported as itself")
+      XCTAssertEqual(response.location, "/elsewhere", "\(status): where it points, for the engine to decide")
       XCTAssertEqual(server.paths, ["/v1/events"], "\(status): the redirect was not followed")
     }
   }

@@ -43,9 +43,9 @@ public enum Togo {
     shared.client { $0.track(eventName, properties: properties) }
   }
 
-  /// The signed-in user: your opaque account id, never an email address. Call
-  /// it at login; the same id again does nothing, and a different one first
-  /// does what `reset()` does.
+  /// The signed-in user: your account id — preferably not an email address,
+  /// which changes and rides on every event. Call it at login; the same id
+  /// again does nothing, and a different one first does what `reset()` does.
   public static func identify(_ userId: String) {
     shared.client { $0.identify(userId) }
   }
