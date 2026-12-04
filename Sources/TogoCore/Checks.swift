@@ -66,7 +66,14 @@ enum Names {
   static let maxLength = 255
   /// How much of a refused name a message shows: enough to find it in code.
   static let shownLength = 64
-  static let emailPattern = #"[^\s@<>()\[\]",;:]+@[^\s@<>()\[\]",;:]+\.[a-z]{2,}"#
+  /// `local@domain.tld`, unless what follows the `@` is one label and a file extension:
+  /// `button@2x.png` is a file. Held to `fixtures/email-cases.json` in the shared scenarios,
+  /// as every SDK's own version is.
+  static let emailPattern =
+    #"[^\s@<>()\[\]",;:]+@"#
+    + #"(?![^\s@<>()\[\]",;:.]+\.(?:png|jpg|jpeg|gif|webp|svg|mp3|mp4|wav|ogg|ttf|otf|json|xml|txt|html|css|js|lua|pdf)"#
+    + #"(?![a-z0-9-]|\.[a-z0-9]))"#
+    + #"[^\s@<>()\[\]",;:]+\.[a-z]{2,}"#
   private static let email = try! NSRegularExpression(
     pattern: emailPattern, options: [.caseInsensitive])
 
@@ -167,6 +174,14 @@ public struct PersonPropertyUpdate: Sendable, Equatable {
     self.set = set
     self.setOnce = setOnce
     self.unset = unset
+  }
+}
+
+extension PersonPropertyUpdate {
+  /// Nothing to change, so nothing is sent.
+  public var isEmpty: Bool {
+    email == nil && name == nil && (set ?? [:]).isEmpty && (setOnce ?? [:]).isEmpty
+      && (unset ?? []).isEmpty
   }
 }
 

@@ -22,6 +22,12 @@ final class TogoTests: XCTestCase {
       defer { lock.unlock() }
       return bodies.flatMap { $0["events"]!.arrayValue!.map { $0["eventName"]!.stringValue! } }
     }
+    func ids(except name: String) -> [String?] {
+      lock.lock()
+      defer { lock.unlock() }
+      return bodies.flatMap { $0["events"]!.arrayValue! }
+        .filter { $0["eventName"]!.stringValue! != name }.map { $0["eventId"]!.stringValue }
+    }
     /// Every event's `sdk`, as "name@version".
     var sdks: [String] {
       lock.lock()
@@ -79,6 +85,46 @@ final class TogoTests: XCTestCase {
     XCTAssertEqual(names.count, 40)
     for thread in 0..<4 {
       XCTAssertEqual(names.filter { $0.hasPrefix("t\(thread)_") }, (0..<10).map { "t\(thread)_\($0)" })
+    }
+  }
+
+  /// The id a call returns is the one its event is sent under, so a test run
+  /// can check exactly what it sent; a call that sends nothing returns none.
+  func testEveryCallThatSendsAnEventReturnsTheIdItIsSentUnder() {
+    let network = Network()
+    let client = SharedClient(log: { _ in })
+    XCTAssertNil(client.track("before_setup", [:]))
+    XCTAssertNil(client.identify("user_1"))
+    client.setup(
+      TogoConfig(writeKey: "togo_pkl_live0000000000"), transport: network, device: .memory(),
+      serverRuntime: nil)
+    let returned = [
+      client.track("level_complete", [:]), client.identify("user_1"),
+      client.setPersonProperties(PersonPropertyUpdate(set: ["plan": "pro"])),
+    ]
+    XCTAssertNil(client.track("", [:]))
+    XCTAssertNil(client.track("$reserved", [:]))
+    XCTAssertNil(client.identify("user_1"), "the same user again sends nothing")
+    XCTAssertNil(client.setPersonProperties(PersonPropertyUpdate()))
+    flushed(client)
+    XCTAssertEqual(network.ids(except: "$session_started"), returned)
+  }
+
+  /// Every relaunch identifies the stored user again, which sends nothing.
+  func testIdentifyingTheStoredUserAfterARelaunchReturnsNoId() {
+    let identity = MemoryIdentityStore()
+    for launch in 1...2 {
+      let network = Network()
+      let client = SharedClient(log: { _ in })
+      client.setup(
+        TogoConfig(writeKey: "togo_pkl_live0000000000"), transport: network,
+        device: .memory(identity: identity, reportsLifecycle: true), serverRuntime: nil)
+      XCTAssertEqual(client.identify("user_1") == nil, launch == 2, "launch \(launch)")
+      flushed(client)
+      XCTAssertEqual(network.names.contains("$identify"), launch == 1, "launch \(launch)")
+      client.reset()
+      XCTAssertNotNil(client.identify("user_1"), "signed in again after a logout")
+      flushed(client)
     }
   }
 

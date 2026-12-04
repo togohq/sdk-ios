@@ -39,28 +39,41 @@ public enum Togo {
   /// starting with `$` is Togo's and is refused (sent under a test key, so
   /// `verify_tracking` reports it). A property key starting with `$` is dropped
   /// under a live key, with a log.
-  public static func track(_ eventName: String, properties: TogoProperties = [:]) {
-    shared.client { $0.track(eventName, properties: properties) }
+  ///
+  /// Returns the event's id, for `verify_tracking`, or `nil` before `setup()`
+  /// and for a refused name. The id comes back at once, before the event is
+  /// queued, so with consent denied or a rejected key it names an event that
+  /// is never sent.
+  @discardableResult
+  public static func track(_ eventName: String, properties: TogoProperties = [:]) -> String? {
+    shared.track(eventName, properties)
   }
 
   /// The signed-in user: your account id — preferably not an email address,
   /// which changes and rides on every event. Call it at login; the same id
   /// again does nothing, and a different one first does what `reset()` does.
-  public static func identify(_ userId: String) {
-    shared.client { $0.identify(userId) }
+  /// Returns the id of the `$identify` event as `track` does, or `nil` for the
+  /// same id again.
+  @discardableResult
+  public static func identify(_ userId: String) -> String? {
+    shared.identify(userId)
   }
 
   /// Update the person's profile: `email` and `name` are Togo's typed
-  /// fields; `set`, `setOnce` and `unset` take your own keys.
-  public static func setPersonProperties(_ update: PersonPropertyUpdate) {
-    shared.client { $0.setPersonProperties(update) }
+  /// fields; `set`, `setOnce` and `unset` take your own keys. Returns the
+  /// update's event id as `track` does, or `nil` for an empty update. When every
+  /// property is refused (`onError` says why), the id names an event never sent.
+  @discardableResult
+  public static func setPersonProperties(_ update: PersonPropertyUpdate) -> String? {
+    shared.setPersonProperties(update)
   }
 
   /// Convenience for the common case.
+  @discardableResult
   public static func setPersonProperties(
     email: String?? = nil, name: String?? = nil, set: TogoProperties? = nil,
     setOnce: TogoProperties? = nil, unset: [String]? = nil
-  ) {
+  ) -> String? {
     setPersonProperties(
       PersonPropertyUpdate(email: email, name: name, set: set, setOnce: setOnce, unset: unset))
   }
@@ -104,13 +117,13 @@ public enum Togo {
   /// Call at logout. A new anonymous visitor and a new session on this device;
   /// the device id stays.
   public static func reset() {
-    shared.client { $0.reset() }
+    shared.reset()
   }
 
   /// Set the consent state. Idempotent, callable at any time. `.granted` after
   /// `.pending` sends what was held; `.denied` deletes what is stored.
   public static func setConsent(_ consent: TogoConsent) {
-    shared.client { $0.setConsent(consent) }
+    shared.setConsent(consent)
   }
 
   public static func getConsent() -> TogoConsent {
@@ -383,7 +396,8 @@ final class SharedClient: @unchecked Sendable {
 
   /// Run `work` on the SDK's queue, in call order. Before `setup()` the call
   /// is dropped with one log line, since there is no key to send it under.
-  func client(_ work: @escaping @Sendable (TogoEngine) -> Void) {
+  @discardableResult
+  func client(_ work: @escaping @Sendable (TogoEngine) -> Void) -> TogoEngine? {
     lock.lock()
     let engine = engine
     let executor = executor
@@ -395,8 +409,43 @@ final class SharedClient: @unchecked Sendable {
     }
     lock.unlock()
     if warn { log("a call was made before Togo.setup() and was dropped. Call setup() first.") }
-    guard let engine, let executor else { return }
+    guard let engine, let executor else { return nil }
     executor.queue.async { work(engine) }
+    return engine
+  }
+
+  /// The id is minted here and returned at once: waiting for the queue would
+  /// put its disk writes on the caller's thread, often the main one.
+  func track(_ eventName: String, _ properties: TogoProperties) -> String? {
+    let eventId = randomId()
+    let engine = client { $0.track(eventName, properties: properties, eventId: eventId) }
+    guard let engine, !engine.refusesName(eventName) else { return nil }
+    return eventId
+  }
+
+  func setPersonProperties(_ update: PersonPropertyUpdate) -> String? {
+    let eventId = randomId()
+    let engine = client { $0.setPersonProperties(update, eventId: eventId) }
+    return engine == nil || update.isEmpty ? nil : eventId
+  }
+
+  func identify(_ userId: String) -> String? {
+    let eventId = randomId()
+    let engine = client { $0.identify(userId, eventId: eventId) }
+    guard let engine, !engine.refusesUserId(userId), engine.signedInUser.identify(userId) else {
+      return nil
+    }
+    return eventId
+  }
+
+  func reset() {
+    client { $0.reset() }?.signedInUser.clear()
+  }
+
+  func setConsent(_ consent: TogoConsent) {
+    let engine = client { $0.setConsent(consent) }
+    // Withdrawal forgets the signed-in user.
+    if consent == .denied { engine?.signedInUser.clear() }
   }
 
   /// A getter: waits for the calls queued before it, never for the network.

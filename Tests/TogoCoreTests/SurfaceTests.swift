@@ -366,6 +366,26 @@ final class SurfaceTests: XCTestCase {
     }
   }
 
+  /// The shared cases every SDK's email check answers alike.
+  func testTheEmailCheckAnswersTheSharedCases() throws {
+    let package = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()  // TogoCoreTests
+      .deletingLastPathComponent()  // Tests
+      .deletingLastPathComponent()  // the package
+    let own = package.appendingPathComponent("scenarios/fixtures/email-cases.json")
+    let url =
+      FileManager.default.fileExists(atPath: own.path)
+      ? own
+      : package.deletingLastPathComponent().appendingPathComponent(
+        "scenarios/fixtures/email-cases.json")
+    let fixture = try JSONValue.parse(try Data(contentsOf: url))
+    for (key, expected) in [("emails", true), ("notEmails", false)] {
+      let texts = (fixture[key]?.arrayValue ?? []).compactMap(\.stringValue)
+      XCTAssertFalse(texts.isEmpty)
+      for text in texts { XCTAssertEqual(Names.containsEmail(text), expected, text) }
+    }
+  }
+
   /// The cut counts UTF-16 code units, as the server does, and never splits a
   /// surrogate pair.
   func testTruncationCountsCodeUnitsAndKeepsSurrogatePairsWhole() {

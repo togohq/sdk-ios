@@ -5,6 +5,26 @@ Every notable change to the Togo AI iOS SDK. The format is
 [Semantic Versioning](https://semver.org/): each version is a tag of this repository, which Swift
 Package Manager resolves.
 
+## [1.4.0] - 2026-12-04
+
+Version 1.4.0 returns an event's id from `track()`, `identify()` and `setPersonProperties()`, so a
+test run can be checked by exactly the events it sent.
+
+### Added
+
+- **`track()`**, **`identify()`** and **`setPersonProperties()`** return the event's id, or `nil` when
+  there is no event to name. Pass the ids to `verify_tracking` to check what a test run sent.
+
+### Changed
+
+- A call passed as a `(String) -> Void` value needs a closure, because it now returns a value: write
+  `{ id in Togo.identify(id) }` instead of `Togo.identify`.
+- The **`defaultProperties`** documentation says to list each one in every event's definition.
+
+### Fixed
+
+- An image file name ending in `@2x` in a property name is no longer taken for an email address.
+
 ## [1.3.0] - 2026-12-02
 
 Version 1.3.0 follows an endpoint's same-host 307 or 308 redirect, so a custom endpoint behind an

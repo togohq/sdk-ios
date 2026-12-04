@@ -84,6 +84,7 @@ public final class TogoEngine: @unchecked Sendable {
   /// permits a write; kept in memory otherwise, and written at the first
   /// moment it does.
   private var userId: String?
+  public let signedInUser = SignedInUser()
   /// The working copy of the identity record. Loaded at the first moment
   /// consent permits reading the device — never under `pending` or `denied`.
   private var record = IdentityRecord()
@@ -196,7 +197,9 @@ public final class TogoEngine: @unchecked Sendable {
   /// Send an event. Returns the `eventId` it queued (or holds), or `nil` when
   /// nothing will be sent: a refused name, consent denied, a disabled client.
   @discardableResult
-  public func track(_ eventName: String, properties: TogoProperties = [:]) -> String? {
+  public func track(
+    _ eventName: String, properties: TogoProperties = [:], eventId: String = randomId()
+  ) -> String? {
     if eventName.isEmpty || eventName.utf16.count > Wire.maxEventNameLength {
       let named = !eventName.isEmpty
       report(
@@ -226,18 +229,26 @@ public final class TogoEngine: @unchecked Sendable {
         report(code, message, [], eventName, property)
       } ?? [:]
     return submit(
-      eventName, checked, personProperties: nil, timezone: options.timezone, drops: drops)
+      eventName, checked, personProperties: nil, timezone: options.timezone, drops: drops,
+      eventId: eventId)
+  }
+
+  /// Whether `track()` sends nothing for this name. Reads only what never
+  /// changes, so a caller off the engine's queue can ask before it answers.
+  public func refusesName(_ eventName: String) -> Bool {
+    eventName.isEmpty || eventName.utf16.count > Wire.maxEventNameLength
+      || Reserved.checkName(eventName, writeKey: options.writeKey)?.send == false
   }
 
   /// The authenticated identity. The same user again sends nothing; a new one
   /// sends one `$identify`; a different one is a missed logout, so it resets
   /// first.
   @discardableResult
-  public func identify(_ id: String) -> String? {
+  public func identify(_ id: String, eventId: String = randomId()) -> String? {
     // Refused here, per call: the edge's schema bounds `userId` to 1–128
     // characters for the WHOLE batch, so an empty id from an account not yet
     // loaded would ride every later event and lose each upload with a 400.
-    if id.isEmpty || id.utf16.count > Wire.maxUserIdLength {
+    if refusesUserId(id) {
       report(
         .userIdInvalid,
         "identify() was given a userId of \(id.utf16.count) characters; it must be 1 to "
@@ -255,13 +266,21 @@ public final class TogoEngine: @unchecked Sendable {
       record.userId = id
       save()
     }
-    return submit(Wire.identifyEvent, [:], personProperties: nil, timezone: nil)
+    return submit(
+      Wire.identifyEvent, [:], personProperties: nil, timezone: nil, eventId: eventId)
+  }
+
+  /// Whether `identify()` changes nothing for this id. Reads no state.
+  public func refusesUserId(_ id: String) -> Bool {
+    id.isEmpty || id.utf16.count > Wire.maxUserIdLength
   }
 
   /// One `$set_person_properties` carrier through the consent gate; an empty
   /// update sends nothing.
   @discardableResult
-  public func setPersonProperties(_ update: PersonPropertyUpdate) -> String? {
+  public func setPersonProperties(
+    _ update: PersonPropertyUpdate, eventId: String = randomId()
+  ) -> String? {
     guard !disabled else { return nil }
     // The property count first, on each map as sent — `set` with the `$email` and `$name` the SDK
     // adds — before the name checks.
@@ -283,7 +302,8 @@ public final class TogoEngine: @unchecked Sendable {
       let ops = reservedKeys.personOps(
         capped, report: { code, message, property in report(code, message, [], nil, property) })
     else { return nil }
-    return submit(carrier, [:], personProperties: ops, timezone: nil, drops: drops)
+    return submit(
+      carrier, [:], personProperties: ops, timezone: nil, drops: drops, eventId: eventId)
   }
 
   /// Which variant of an experiment this device gets. The stored answer when
@@ -569,7 +589,8 @@ public final class TogoEngine: @unchecked Sendable {
   /// queued.
   private func submit(
     _ eventName: String, _ properties: TogoProperties, personProperties: PersonPropertyOps?,
-    timezone: String?, drops: [(once: String, message: String)] = []
+    timezone: String?, drops: [(once: String, message: String)] = [],
+    eventId: String = randomId()
   ) -> String? {
     if disabled { return nil }
     // Before the event takes its userId: after a relaunch the signed-in user
@@ -588,7 +609,7 @@ public final class TogoEngine: @unchecked Sendable {
     }
     let heldEvent = HeldEvent(
       eventName: eventName, properties: properties, clientEventMs: clock.wallMs(),
-      eventId: randomId(), userId: userId, personProperties: personProperties, timezone: timezone,
+      eventId: eventId, userId: userId, personProperties: personProperties, timezone: timezone,
       app: app, device: device,
       inheritsStoredUser: !loaded && userId == nil && identityCalls == 0)
     // Denied is a choice: nothing is sent, so nothing is reported.
@@ -789,6 +810,7 @@ public final class TogoEngine: @unchecked Sendable {
         record.session = nil
       } else if userId == nil {
         userId = stored.userId
+        signedInUser.restore(stored.userId)
       }
       logoutBeforeLoad = false
       identifiedBeforeLoad = false

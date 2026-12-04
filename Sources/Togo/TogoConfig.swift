@@ -40,6 +40,7 @@ public struct TogoConfig: Sendable {
   public var consentBufferMaxEvents: Int
   /// Properties on every `track()` event, such as `["source": "ios_app"]`.
   /// Set once; an event's own value for a key wins, and the collision is logged once.
+  /// Define each one like any other event property: list it in every event's definition.
   public var defaultProperties: TogoProperties
   /// Your app's version and build. Read from the bundle
   /// (`CFBundleShortVersionString`, `CFBundleVersion`) when not set; set them
